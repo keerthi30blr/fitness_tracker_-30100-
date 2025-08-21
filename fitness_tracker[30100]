@@ -1,0 +1,563 @@
+sql code:
+-- Schema for Fitness Tracker Application
+
+-- Users Table: Stores user profiles.
+CREATE TABLE users (
+    user_id SERIAL PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    weight_kg NUMERIC(5, 2)
+);
+
+-- Workouts Table: Logs individual workout sessions.
+CREATE TABLE workouts (
+    workout_id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL,
+    workout_date DATE NOT NULL,
+    duration_minutes INT,
+    FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE
+);
+
+-- Exercises Table: Details of exercises performed within a workout.
+CREATE TABLE exercises (
+    exercise_id SERIAL PRIMARY KEY,
+    workout_id INT NOT NULL,
+    exercise_name VARCHAR(255) NOT NULL,
+    reps INT,
+    sets INT,
+    weight_kg NUMERIC(5, 2),
+    FOREIGN KEY (workout_id) REFERENCES workouts (workout_id) ON DELETE CASCADE
+);
+
+-- Friends Table: Manages the social connections between users.
+CREATE TABLE friends (
+    user_id1 INT NOT NULL,
+    user_id2 INT NOT NULL,
+    PRIMARY KEY (user_id1, user_id2),
+    FOREIGN KEY (user_id1) REFERENCES users (user_id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id2) REFERENCES users (user_id) ON DELETE CASCADE,
+    CHECK (user_id1 < user_id2) -- Ensures unique pairs and avoids self-friendships
+);
+
+-- Goals Table: Stores personal fitness goals for users.
+CREATE TABLE goals (
+    goal_id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL,
+    goal_description TEXT NOT NULL,
+    target_value VARCHAR(255),
+    is_completed BOOLEAN DEFAULT FALSE,
+    FOREIGN KEY (user_id) REFERENCES users (user_id) ON DELETE CASCADE
+);
+
+backend code:
+import psycopg2
+from psycopg2 import sql
+from psycopg2.extras import DictCursor
+
+# IMPORTANT: Replace with your actual database connection details
+DB_PARAMS = {
+    'dbname': 'your_db_name',
+    'user': 'your_user',
+    'password': 'your_password',
+    'host': 'localhost',
+    'port': '5432'
+}
+
+def get_db_connection():
+    """Establishes and returns a database connection."""
+    conn = psycopg2.connect(**DB_PARAMS)
+    return conn
+
+### CREATE Operations
+
+def create_user(name, email, weight_kg):
+    """Inserts a new user into the database."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO users (name, email, weight_kg) VALUES (%s, %s, %s) RETURNING user_id;",
+                (name, email, weight_kg)
+            )
+            user_id = cur.fetchone()[0]
+            conn.commit()
+            return user_id
+    except psycopg2.Error as e:
+        return f"Error creating user: {e}"
+    finally:
+        conn.close()
+
+def add_friend(user_id1, user_id2):
+    """Adds a friendship connection between two users."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            # Ensure the order is consistent to avoid duplicate entries
+            if user_id1 > user_id2:
+                user_id1, user_id2 = user_id2, user_id1
+            cur.execute(
+                "INSERT INTO friends (user_id1, user_id2) VALUES (%s, %s);",
+                (user_id1, user_id2)
+            )
+            conn.commit()
+            return True
+    except psycopg2.Error as e:
+        return f"Error adding friend: {e}"
+    finally:
+        conn.close()
+
+def log_workout(user_id, workout_date, duration_minutes, exercises):
+    """Logs a new workout and its associated exercises."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO workouts (user_id, workout_date, duration_minutes) VALUES (%s, %s, %s) RETURNING workout_id;",
+                (user_id, workout_date, duration_minutes)
+            )
+            workout_id = cur.fetchone()[0]
+
+            # Insert exercises
+            for exercise in exercises:
+                cur.execute(
+                    "INSERT INTO exercises (workout_id, exercise_name, reps, sets, weight_kg) VALUES (%s, %s, %s, %s, %s);",
+                    (workout_id, exercise['name'], exercise['reps'], exercise['sets'], exercise['weight'])
+                )
+            conn.commit()
+            return workout_id
+    except psycopg2.Error as e:
+        return f"Error logging workout: {e}"
+    finally:
+        conn.close()
+
+def set_goal(user_id, description, target_value):
+    """Sets a new fitness goal for a user."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO goals (user_id, goal_description, target_value) VALUES (%s, %s, %s);",
+                (user_id, description, target_value)
+            )
+            conn.commit()
+            return True
+    except psycopg2.Error as e:
+        return f"Error setting goal: {e}"
+    finally:
+        conn.close()
+
+### READ Operations
+
+def get_user_profile(user_id):
+    """Retrieves a user's profile information."""
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        cur.execute("SELECT * FROM users WHERE user_id = %s;", (user_id,))
+        profile = cur.fetchone()
+    conn.close()
+    return profile
+
+def get_friends_list(user_id):
+    """Gets a list of friends for a given user."""
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        cur.execute(
+            """
+            SELECT
+                CASE
+                    WHEN user_id1 = %s THEN user_id2
+                    ELSE user_id1
+                END AS friend_id,
+                name, email
+            FROM friends
+            JOIN users ON (friends.user_id1 = users.user_id OR friends.user_id2 = users.user_id)
+            WHERE (friends.user_id1 = %s OR friends.user_id2 = %s) AND users.user_id != %s;
+            """,
+            (user_id, user_id, user_id, user_id)
+        )
+        friends = cur.fetchall()
+    conn.close()
+    return friends
+
+def get_workout_history(user_id):
+    """Retrieves all workouts for a user."""
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        cur.execute(
+            "SELECT * FROM workouts WHERE user_id = %s ORDER BY workout_date DESC;",
+            (user_id,)
+        )
+        workouts = cur.fetchall()
+    conn.close()
+    return workouts
+
+def get_exercises_for_workout(workout_id):
+    """Retrieves all exercises for a specific workout."""
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        cur.execute("SELECT * FROM exercises WHERE workout_id = %s;", (workout_id,))
+        exercises = cur.fetchall()
+    conn.close()
+    return exercises
+
+def get_goals(user_id):
+    """Retrieves a user's goals."""
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        cur.execute("SELECT * FROM goals WHERE user_id = %s ORDER BY is_completed ASC, goal_id DESC;", (user_id,))
+        goals = cur.fetchall()
+    conn.close()
+    return goals
+
+def get_leaderboard_data(user_id):
+    """
+    Retrieves leaderboard data for the current week based on total workout minutes.
+    Includes the user and their friends.
+    """
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        cur.execute(
+            """
+            WITH RECURSIVE friend_tree AS (
+                SELECT user_id1 AS friend_id, user_id2 AS other_id
+                FROM friends
+                WHERE user_id1 = %s OR user_id2 = %s
+                UNION
+                SELECT user_id2 AS friend_id, user_id1 AS other_id
+                FROM friends
+                WHERE user_id1 = %s OR user_id2 = %s
+            )
+            , relevant_users AS (
+                SELECT user_id FROM friend_tree
+                UNION
+                SELECT %s AS user_id
+            )
+            SELECT u.name, COALESCE(SUM(w.duration_minutes), 0) as total_minutes
+            FROM relevant_users ru
+            JOIN users u ON ru.user_id = u.user_id
+            LEFT JOIN workouts w ON u.user_id = w.user_id
+                AND w.workout_date >= date_trunc('week', current_date)
+                AND w.workout_date < date_trunc('week', current_date) + interval '1 week'
+            GROUP BY u.name
+            ORDER BY total_minutes DESC;
+            """,
+            (user_id, user_id, user_id, user_id, user_id)
+        )
+        leaderboard = cur.fetchall()
+    conn.close()
+    return leaderboard
+
+def get_business_insights():
+    """Provides business insights using aggregate functions."""
+    conn = get_db_connection()
+    with conn.cursor(cursor_factory=DictCursor) as cur:
+        # 1. Total number of users
+        cur.execute("SELECT COUNT(*) AS total_users FROM users;")
+        total_users = cur.fetchone()
+
+        # 2. Total workouts logged
+        cur.execute("SELECT COUNT(*) AS total_workouts FROM workouts;")
+        total_workouts = cur.fetchone()
+
+        # 3. Average workout duration
+        cur.execute("SELECT AVG(duration_minutes) AS avg_duration FROM workouts;")
+        avg_duration = cur.fetchone()
+
+        # 4. Longest and shortest workout duration
+        cur.execute("SELECT MAX(duration_minutes) AS max_duration, MIN(duration_minutes) AS min_duration FROM workouts;")
+        duration_range = cur.fetchone()
+
+        # 5. Total number of exercises logged
+        cur.execute("SELECT COUNT(*) AS total_exercises FROM exercises;")
+        total_exercises = cur.fetchone()
+        
+    conn.close()
+    return {
+        'total_users': total_users['total_users'],
+        'total_workouts': total_workouts['total_workouts'],
+        'avg_duration': avg_duration['avg_duration'],
+        'max_duration': duration_range['max_duration'],
+        'min_duration': duration_range['min_duration'],
+        'total_exercises': total_exercises['total_exercises']
+    }
+
+### UPDATE Operations
+
+def update_user_profile(user_id, name, email, weight_kg):
+    """Updates a user's profile information."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE users SET name = %s, email = %s, weight_kg = %s WHERE user_id = %s;",
+                (name, email, weight_kg, user_id)
+            )
+            conn.commit()
+            return True
+    except psycopg2.Error as e:
+        return f"Error updating profile: {e}"
+    finally:
+        conn.close()
+
+def update_goal_status(goal_id, is_completed):
+    """Marks a goal as completed or not."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE goals SET is_completed = %s WHERE goal_id = %s;",
+                (is_completed, goal_id)
+            )
+            conn.commit()
+            return True
+    except psycopg2.Error as e:
+        return f"Error updating goal: {e}"
+    finally:
+        conn.close()
+
+### DELETE Operations
+
+def remove_friend(user_id1, user_id2):
+    """Removes a friendship connection."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            if user_id1 > user_id2:
+                user_id1, user_id2 = user_id2, user_id1
+            cur.execute(
+                "DELETE FROM friends WHERE user_id1 = %s AND user_id2 = %s;",
+                (user_id1, user_id2)
+            )
+            conn.commit()
+            return True
+    except psycopg2.Error as e:
+        return f"Error removing friend: {e}"
+    finally:
+        conn.close()
+
+def delete_workout(workout_id):
+    """Deletes a workout and all its associated exercises."""
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            # The ON DELETE CASCADE rule in the schema will handle deleting exercises automatically.
+            cur.execute("DELETE FROM workouts WHERE workout_id = %s;", (workout_id,))
+            conn.commit()
+            return True
+    except psycopg2.Error as e:
+        return f"Error deleting workout: {e}"
+    finally:
+        conn.close()
+
+frontend code:
+import streamlit as st
+import datetime
+from backend_ft import *
+
+# App title and initial session state setup
+st.set_page_config(page_title="Personal Fitness Tracker")
+if 'logged_in_user_id' not in st.session_state:
+    st.session_state.logged_in_user_id = None
+if 'page' not in st.session_state:
+    st.session_state.page = 'login'
+
+def switch_page(page_name):
+    """Switches the current page."""
+    st.session_state.page = page_name
+    st.experimental_rerun()
+
+def display_login_or_profile():
+    """Displays the login/profile creation screen."""
+    st.title("Welcome to Your Fitness Tracker! 💪")
+    st.info("Log in with your email or create a new profile.")
+
+    with st.form("user_form"):
+        st.subheader("Existing User Login")
+        email = st.text_input("Email", key="login_email")
+        login_button = st.form_submit_button("Login")
+        
+        st.subheader("New User? Create a Profile")
+        new_name = st.text_input("Full Name", key="new_name")
+        new_email = st.text_input("Email (for new profile)", key="new_email")
+        new_weight = st.number_input("Weight (kg)", min_value=1.0, step=0.1, key="new_weight")
+        create_button = st.form_submit_button("Create Profile")
+    
+    if login_button:
+        conn = get_db_connection()
+        with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute("SELECT user_id FROM users WHERE email = %s;", (email,))
+            user = cur.fetchone()
+        conn.close()
+        
+        if user:
+            st.session_state.logged_in_user_id = user['user_id']
+            switch_page('main')
+            st.success("Login successful!")
+        else:
+            st.error("User not found. Please try again or create a new profile.")
+            
+    if create_button:
+        if new_name and new_email and new_weight:
+            result = create_user(new_name, new_email, new_weight)
+            if isinstance(result, int):
+                st.session_state.logged_in_user_id = result
+                switch_page('main')
+                st.success(f"Profile created for {new_name}! You are now logged in.")
+            else:
+                st.error(result)
+        else:
+            st.warning("Please fill out all fields to create a profile.")
+
+def display_main_app():
+    """Main application interface after login."""
+    st.sidebar.title(f"Hi, {get_user_profile(st.session_state.logged_in_user_id)['name']}! 👋")
+    page_selection = st.sidebar.radio(
+        "Navigation",
+        ["Dashboard", "Log Workout", "My Progress", "Leaderboard", "Friends", "Goals", "Business Insights"]
+    )
+    st.sidebar.button("Logout", on_click=lambda: switch_page('login'))
+
+    if page_selection == "Dashboard":
+        st.header("Your Dashboard")
+        st.write("Welcome back! Here's a quick overview.")
+        
+        profile = get_user_profile(st.session_state.logged_in_user_id)
+        if profile:
+            st.subheader("Your Profile")
+            st.write(f"**Name:** {profile['name']}")
+            st.write(f"**Email:** {profile['email']}")
+            st.write(f"**Weight:** {profile['weight_kg']} kg")
+
+    elif page_selection == "Log Workout":
+        st.header("Log a New Workout")
+        with st.form("workout_form"):
+            date = st.date_input("Date", datetime.date.today())
+            duration = st.number_input("Duration (minutes)", min_value=1, step=5)
+            
+            st.subheader("Exercises")
+            num_exercises = st.number_input("Number of exercises", min_value=1, max_value=10, value=1)
+            
+            exercises = []
+            for i in range(num_exercises):
+                st.markdown(f"**Exercise {i+1}**")
+                name = st.text_input("Exercise Name", key=f"ex_name_{i}")
+                reps = st.number_input("Reps", min_value=1, step=1, key=f"reps_{i}")
+                sets = st.number_input("Sets", min_value=1, step=1, key=f"sets_{i}")
+                weight = st.number_input("Weight (kg)", min_value=0.0, step=0.1, key=f"weight_{i}")
+                exercises.append({'name': name, 'reps': reps, 'sets': sets, 'weight': weight})
+            
+            submitted = st.form_submit_button("Save Workout")
+            if submitted:
+                result = log_workout(st.session_state.logged_in_user_id, date, duration, exercises)
+                if isinstance(result, int):
+                    st.success("Workout logged successfully!")
+                else:
+                    st.error(result)
+    
+    elif page_selection == "My Progress":
+        st.header("Your Workout History")
+        workouts = get_workout_history(st.session_state.logged_in_user_id)
+        if workouts:
+            for workout in workouts:
+                with st.expander(f"Workout on {workout['workout_date']} ({workout['duration_minutes']} min)"):
+                    exercises = get_exercises_for_workout(workout['workout_id'])
+                    for exercise in exercises:
+                        st.write(f"- **{exercise['exercise_name']}**: {exercise['sets']} sets of {exercise['reps']} reps at {exercise['weight_kg']} kg")
+        else:
+            st.info("No workouts logged yet. Go log one!")
+
+    elif page_selection == "Leaderboard":
+        st.header("Friends Leaderboard (This Week)")
+        leaderboard_data = get_leaderboard_data(st.session_state.logged_in_user_id)
+        if leaderboard_data:
+            st.table(leaderboard_data)
+        else:
+            st.info("No friends or workouts to show on the leaderboard.")
+            
+    elif page_selection == "Friends":
+        st.header("Manage Your Friends")
+        st.subheader("Add a New Friend")
+        with st.form("add_friend_form"):
+            friend_email = st.text_input("Friend's Email")
+            add_button = st.form_submit_button("Add Friend")
+            if add_button:
+                conn = get_db_connection()
+                with conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+                    cur.execute("SELECT user_id FROM users WHERE email = %s;", (friend_email,))
+                    friend = cur.fetchone()
+                conn.close()
+                if friend:
+                    result = add_friend(st.session_state.logged_in_user_id, friend['user_id'])
+                    if result is True:
+                        st.success("Friend added successfully!")
+                    else:
+                        st.error(result)
+                else:
+                    st.error("User with that email not found.")
+
+        st.subheader("Your Friends")
+        friends = get_friends_list(st.session_state.logged_in_user_id)
+        if friends:
+            for friend in friends:
+                col1, col2 = st.columns([3, 1])
+                with col1:
+                    st.write(f"- {friend['name']} ({friend['email']})")
+                with col2:
+                    if st.button("Remove", key=f"remove_friend_{friend['friend_id']}"):
+                        result = remove_friend(st.session_state.logged_in_user_id, friend['friend_id'])
+                        if result is True:
+                            st.success("Friend removed.")
+                            st.experimental_rerun()
+                        else:
+                            st.error(result)
+        else:
+            st.info("You don't have any friends added yet.")
+
+    elif page_selection == "Goals":
+        st.header("Your Personal Goals")
+        st.subheader("Set a New Goal")
+        with st.form("set_goal_form"):
+            description = st.text_area("Goal Description")
+            target = st.text_input("Target Value (e.g., '5 workouts/week')")
+            goal_button = st.form_submit_button("Set Goal")
+            if goal_button:
+                result = set_goal(st.session_state.logged_in_user_id, description, target)
+                if result is True:
+                    st.success("Goal set successfully!")
+                else:
+                    st.error(result)
+
+        st.subheader("Your Current Goals")
+        goals = get_goals(st.session_state.logged_in_user_id)
+        if goals:
+            for goal in goals:
+                checkbox_label = f"{goal['goal_description']} (Target: {goal['target_value']})"
+                is_completed = st.checkbox(checkbox_label, value=goal['is_completed'], key=f"goal_{goal['goal_id']}")
+                if is_completed != goal['is_completed']:
+                    result = update_goal_status(goal['goal_id'], is_completed)
+                    if result is True:
+                        st.success("Goal status updated!")
+                        st.experimental_rerun()
+                    else:
+                        st.error(result)
+        else:
+            st.info("No goals set yet.")
+            
+    elif page_selection == "Business Insights":
+        st.header("Business Insights ✨")
+        insights = get_business_insights()
+        st.metric("Total Users", insights['total_users'])
+        st.metric("Total Workouts Logged", insights['total_workouts'])
+        
+        st.subheader("Workout Statistics")
+        st.metric("Average Workout Duration", f"{insights['avg_duration']:.2f} minutes" if insights['avg_duration'] else "N/A")
+        st.metric("Longest Workout", f"{insights['max_duration']} minutes" if insights['max_duration'] else "N/A")
+        st.metric("Shortest Workout", f"{insights['min_duration']} minutes" if insights['min_duration'] else "N/A")
+        st.metric("Total Exercises Logged", insights['total_exercises'])
+
+
+# Main application logic
+if st.session_state.page == 'login':
+    display_login_or_profile()
+elif st.session_state.page == 'main':
+    display_main_app()
